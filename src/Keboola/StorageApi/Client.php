@@ -330,6 +330,21 @@ class Client
         return $result;
     }
 
+    /**
+     * The stored tag catalog of the project's backend, with no Data Catalog call.
+     *
+     * @param list<string> $include `usage` adds the tables and columns that carry each tag
+     * @return array{taxonomy: string, syncedAt: string|null, policyTags: list<array{name: string, displayName: string, description: string, parent: ?string, usage?: list<array{tableId: string, observedAt: string, columns: list<string>}>}>}
+     */
+    public function getPolicyTagCatalog(array $include = []): array
+    {
+        $query = $include === [] ? '' : '?' . http_build_query(['include' => implode(',', $include)]);
+        /** @var array{taxonomy: string, syncedAt: string|null, policyTags: list<array{name: string, displayName: string, description: string, parent: ?string, usage?: list<array{tableId: string, observedAt: string, columns: list<string>}>}>} $result */
+        $result = $this->apiGet('policy-tags/catalog' . $query);
+
+        return $result;
+    }
+
     public function webalizeDisplayName($displayName)
     {
         return $this->apiPostJson(
