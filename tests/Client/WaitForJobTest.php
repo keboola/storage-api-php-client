@@ -17,16 +17,18 @@ use PHPUnit\Framework\TestCase;
 class WaitForJobTest extends TestCase
 {
     /**
-     * @return iterable<string, array{int|string|null}>
+     * @return iterable<string, array{string|false|null}>
      */
     public static function emptyJobIdProvider(): iterable
     {
         yield 'null' => [null];
+        yield 'false' => [false];
         yield 'empty string' => [''];
+        yield 'whitespace' => [" \t"];
     }
 
     #[DataProvider('emptyJobIdProvider')]
-    public function testEmptyJobIdIsRejectedBeforeAnyRequest(int|string|null $jobId): void
+    public function testEmptyJobIdIsRejectedBeforeAnyRequest(string|false|null $jobId): void
     {
         // An empty queue makes any HTTP call fail with OutOfBoundsException instead of ClientException.
         $mockHandler = new MockHandler([]);
@@ -36,7 +38,7 @@ class WaitForJobTest extends TestCase
             $client->waitForJob($jobId);
             self::fail('ClientException expected');
         } catch (ClientException $e) {
-            self::assertSame('Cannot wait for a job: the job id is null or empty.', $e->getMessage());
+            self::assertSame('Cannot wait for a job: the job id is null, false or blank.', $e->getMessage());
         }
         self::assertNull($mockHandler->getLastRequest());
     }
@@ -49,6 +51,7 @@ class WaitForJobTest extends TestCase
         yield 'job list' => ['[{"id":1,"status":"success"}]'];
         yield 'empty list' => ['[]'];
         yield 'object without status' => ['{"id":123}'];
+        yield 'object with null id' => ['{"id":null,"status":"processing"}'];
     }
 
     #[DataProvider('nonJobResponseProvider')]
