@@ -3296,9 +3296,15 @@ class Client
     /**
      * @param $jobId
      * @return StorageJob|null
+     * @throws ClientException when the job id is null or empty, or a polled response is not a single job
      */
     public function waitForJob($jobId)
     {
+        // An empty id makes getJob() hit the job list endpoint, whose response never reaches a final status.
+        if ($jobId === null || $jobId === '') {
+            throw new ClientException('Cannot wait for a job: the job id is null or empty.');
+        }
+
         $retries = 0;
         $job = null;
 
@@ -3310,10 +3316,28 @@ class Client
             }
             $retries++;
 
-            $job = $this->getJob($jobId);
+            $job = $this->assertSingleJob($this->getJob($jobId), $jobId);
             $jobId = $job['id'];
         } while (!in_array($job['status'], ['success', 'error']));
 
+        return $job;
+    }
+
+    /**
+     * @param mixed $job response of getJob(), typed mixed because the API may answer with something else than a job
+     * @param int|string $jobId
+     * @return StorageJob
+     * @throws ClientException
+     */
+    private function assertSingleJob($job, $jobId): array
+    {
+        if (!is_array($job) || !array_key_exists('id', $job) || !array_key_exists('status', $job)) {
+            throw new ClientException(sprintf(
+                'Cannot wait for job "%s": the polled response is not a single job with "id" and "status".',
+                $jobId,
+            ));
+        }
+        /** @var StorageJob $job */
         return $job;
     }
 
