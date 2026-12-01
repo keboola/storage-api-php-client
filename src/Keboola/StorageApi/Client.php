@@ -57,9 +57,11 @@ class Client
     public const ALLOWED_REQUEST_OPTIONS = [
         Client::REQUEST_OPTION_EXTENDED_TIMEOUT,
         Client::REQUEST_OPTION_HEADERS,
+        Client::REQUEST_OPTION_RESPONSE_AS_OBJECT,
     ];
     public const REQUEST_OPTION_EXTENDED_TIMEOUT = 'isExtendedTimeout';
     public const REQUEST_OPTION_HEADERS = 'headers';
+    public const REQUEST_OPTION_RESPONSE_AS_OBJECT = 'responseAsObject';
 
     // Stage names
     public const DEFAULT_RETRIES_COUNT = 15;
@@ -3175,6 +3177,8 @@ class Client
         $requestOptions = array_merge($options, [
             'timeout' => $this->getTimeout(),
         ]);
+        $responseAsObject = ($options[self::REQUEST_OPTION_RESPONSE_AS_OBJECT] ?? false) === true;
+        unset($requestOptions[self::REQUEST_OPTION_RESPONSE_AS_OBJECT]);
 
         if ($responseFileName !== null) {
             $requestOptions['stream'] = true;
@@ -3249,7 +3253,7 @@ class Client
         }
 
         if ($response->hasHeader('Content-Type') && $response->getHeader('Content-Type')[0] == 'application/json') {
-            return json_decode((string) $response->getBody(), true, 512, JSON_THROW_ON_ERROR);
+            return json_decode((string) $response->getBody(), !$responseAsObject, 512, JSON_THROW_ON_ERROR);
         }
 
         return (string) $response->getBody();
