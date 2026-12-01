@@ -18,6 +18,7 @@ use Keboola\StorageApi\Downloader\BlobClientFactory;
 use Keboola\StorageApi\Downloader\BlobDownloadWriter;
 use Keboola\StorageApi\Downloader\GcsClientFactory;
 use Keboola\StorageApi\Downloader\S3ClientFactory;
+use Keboola\StorageApi\Downloader\TransportFailure;
 use Keboola\StorageApi\Options\BackendConfiguration;
 use Keboola\StorageApi\Options\BucketDetailOptions;
 use Keboola\StorageApi\Options\BucketOwnerUpdateOptions;
@@ -41,11 +42,12 @@ use Psr\Log\LoggerInterface;
 use Psr\Log\LogLevel;
 use Psr\Log\NullLogger;
 use Symfony\Component\Filesystem\Filesystem;
+use Throwable;
 
 /**
  * @phpstan-type StorageJob array{id: int, status: string, url: string, tableId: ?string, operationName: string, operationParams: array<string, mixed>, createdTime: string, startTime: ?string, endTime: ?string, runId: ?string, results: ?array<string, mixed>, creatorToken: array{id: ?string, description: ?string}, actor: array{type: string, id: string, name: string, adminId: ?int}|null, metrics: array{inCompressed: bool, inBytes: int, inBytesUncompressed: int, outCompressed: bool, outBytes: int, outBytesUncompressed: int}, error?: array{code: string, message: string, exceptionId: string, contextParams: ?array<mixed>, uuid: ?string}}
  * @phpstan-type GlobalSearchResult array{all: int, items: array<mixed>, aggregations: array<mixed>}
- * @phpstan-type TableDefinitionColumnUpdate array{name: string, length?: string, nullable?: bool, default?: string|null, description?: string|null}
+ * @phpstan-type TableDefinitionColumnUpdate array{name: string, length?: string, nullable?: bool, default?: string|null, description?: string|null, policyTag?: string|null}
  * @phpstan-type TableDefinitionUpdate array{displayName?: string, description?: string|null, clustering?: array{fields: list<string>}|null, columns?: list<TableDefinitionColumnUpdate>}
  * @phpstan-import-type ExportOptions from TableExporter
  */
@@ -55,9 +57,11 @@ class Client
     public const ALLOWED_REQUEST_OPTIONS = [
         Client::REQUEST_OPTION_EXTENDED_TIMEOUT,
         Client::REQUEST_OPTION_HEADERS,
+        Client::REQUEST_OPTION_RESPONSE_AS_OBJECT,
     ];
     public const REQUEST_OPTION_EXTENDED_TIMEOUT = 'isExtendedTimeout';
     public const REQUEST_OPTION_HEADERS = 'headers';
+    public const REQUEST_OPTION_RESPONSE_AS_OBJECT = 'responseAsObject';
 
     // Stage names
     public const DEFAULT_RETRIES_COUNT = 15;
@@ -312,6 +316,35 @@ class Client
             $url .= '?' . http_build_query($options->toArray());
         }
         return $this->apiGet($url);
+    }
+
+    /**
+     * The BigQuery policy tags a column of this project can be assigned: the backend taxonomy's tags
+     * with their parents.
+     *
+     * @return array{taxonomy: string, enforced: bool, policyTags: list<array{name: string, displayName: string, description: string, parent: ?string}>}
+     */
+    public function listPolicyTags(): array
+    {
+        /** @var array{taxonomy: string, enforced: bool, policyTags: list<array{name: string, displayName: string, description: string, parent: ?string}>} $result */
+        $result = $this->apiGet('policy-tags');
+
+        return $result;
+    }
+
+    /**
+     * The stored tag catalog of the project's backend, with no Data Catalog call.
+     *
+     * @param list<string> $include `usage` adds the tables and columns that carry each tag
+     * @return array{taxonomy: string, syncedAt: string|null, policyTags: list<array{name: string, displayName: string, description: string, parent: ?string, usage?: list<array{tableId: string, observedAt: string, columns: list<string>}>}>}
+     */
+    public function getPolicyTagCatalog(array $include = []): array
+    {
+        $query = $include === [] ? '' : '?' . http_build_query(['include' => implode(',', $include)]);
+        /** @var array{taxonomy: string, syncedAt: string|null, policyTags: list<array{name: string, displayName: string, description: string, parent: ?string, usage?: list<array{tableId: string, observedAt: string, columns: list<string>}>}>} $result */
+        $result = $this->apiGet('policy-tags/catalog' . $query);
+
+        return $result;
     }
 
     public function webalizeDisplayName($displayName)
@@ -2479,18 +2512,22 @@ class Client
         $getOptions = ($getOptions)? $getOptions : new GetFileOptions();
         $getOptions->setFederationToken(true);
         $fileInfo = $this->getFile($fileId, $getOptions);
-        switch ($fileInfo['provider']) {
-            case self::FILE_PROVIDER_AZURE:
-                $this->downloadAbsFile($fileInfo, $destination);
-                break;
-            case self::FILE_PROVIDER_AWS:
-                $this->downloadS3File($fileInfo, $destination);
-                break;
-            case self::FILE_PROVIDER_GCP:
-                $this->downloadGcsFile($fileInfo, $destination);
-                break;
-            default:
-                throw new Exception('Invalid File Provider: ' . $fileInfo['provider']);
+        try {
+            switch ($fileInfo['provider']) {
+                case self::FILE_PROVIDER_AZURE:
+                    $this->downloadAbsFile($fileInfo, $destination);
+                    break;
+                case self::FILE_PROVIDER_AWS:
+                    $this->downloadS3File($fileInfo, $destination);
+                    break;
+                case self::FILE_PROVIDER_GCP:
+                    $this->downloadGcsFile($fileInfo, $destination);
+                    break;
+                default:
+                    throw new Exception('Invalid File Provider: ' . $fileInfo['provider']);
+            }
+        } catch (Throwable $e) {
+            throw TransportFailure::translate($e, $fileInfo);
         }
     }
 
@@ -2579,15 +2616,19 @@ class Client
     public function downloadSlicedFile($fileId, $destinationFolder)
     {
         $fileInfo = $this->getFile($fileId, (new GetFileOptions())->setFederationToken(true));
-        switch ($fileInfo['provider']) {
-            case self::FILE_PROVIDER_AZURE:
-                return $this->downloadAbsSlicedFile($fileInfo, $destinationFolder);
-            case self::FILE_PROVIDER_AWS:
-                return $this->downloadS3SlicedFile($fileInfo, $destinationFolder);
-            case self::FILE_PROVIDER_GCP:
-                return $this->downloadGcsSlicedFile($fileInfo, $destinationFolder);
-            default:
-                throw new Exception('Invalid File Provider: ' . $fileInfo['provider']);
+        try {
+            switch ($fileInfo['provider']) {
+                case self::FILE_PROVIDER_AZURE:
+                    return $this->downloadAbsSlicedFile($fileInfo, $destinationFolder);
+                case self::FILE_PROVIDER_AWS:
+                    return $this->downloadS3SlicedFile($fileInfo, $destinationFolder);
+                case self::FILE_PROVIDER_GCP:
+                    return $this->downloadGcsSlicedFile($fileInfo, $destinationFolder);
+                default:
+                    throw new Exception('Invalid File Provider: ' . $fileInfo['provider']);
+            }
+        } catch (Throwable $e) {
+            throw TransportFailure::translate($e, $fileInfo);
         }
     }
 
@@ -3136,6 +3177,8 @@ class Client
         $requestOptions = array_merge($options, [
             'timeout' => $this->getTimeout(),
         ]);
+        $responseAsObject = ($options[self::REQUEST_OPTION_RESPONSE_AS_OBJECT] ?? false) === true;
+        unset($requestOptions[self::REQUEST_OPTION_RESPONSE_AS_OBJECT]);
 
         if ($responseFileName !== null) {
             $requestOptions['stream'] = true;
@@ -3210,7 +3253,7 @@ class Client
         }
 
         if ($response->hasHeader('Content-Type') && $response->getHeader('Content-Type')[0] == 'application/json') {
-            return json_decode((string) $response->getBody(), true, 512, JSON_THROW_ON_ERROR);
+            return json_decode((string) $response->getBody(), !$responseAsObject, 512, JSON_THROW_ON_ERROR);
         }
 
         return (string) $response->getBody();
@@ -3257,9 +3300,15 @@ class Client
     /**
      * @param $jobId
      * @return StorageJob|null
+     * @throws ClientException when the job id is null, false or blank, or a polled response is not a single job
      */
     public function waitForJob($jobId)
     {
+        // A blank id makes getJob() hit the job list endpoint, whose response never reaches a final status.
+        if ($jobId === null || $jobId === false || (is_string($jobId) && trim($jobId) === '')) {
+            throw new ClientException('Cannot wait for a job: the job id is null, false or blank.');
+        }
+
         $retries = 0;
         $job = null;
 
@@ -3271,10 +3320,28 @@ class Client
             }
             $retries++;
 
-            $job = $this->getJob($jobId);
+            $job = $this->assertSingleJob($this->getJob($jobId), $jobId);
             $jobId = $job['id'];
         } while (!in_array($job['status'], ['success', 'error']));
 
+        return $job;
+    }
+
+    /**
+     * @param mixed $job response of getJob(), typed mixed because the API may answer with something else than a job
+     * @param int|string $jobId
+     * @return StorageJob
+     * @throws ClientException
+     */
+    private function assertSingleJob($job, $jobId): array
+    {
+        if (!is_array($job) || !isset($job['id'], $job['status'])) {
+            throw new ClientException(sprintf(
+                'Cannot wait for job "%s": the polled response is not a single job with "id" and "status".',
+                $jobId,
+            ));
+        }
+        /** @var StorageJob $job */
         return $job;
     }
 

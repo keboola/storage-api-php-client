@@ -119,9 +119,16 @@ class Components
         );
     }
 
-    public function getConfiguration($componentId, $configurationId)
+    /**
+     * @param array<string, mixed> $requestOptions
+     */
+    public function getConfiguration($componentId, $configurationId, array $requestOptions = [])
     {
-        return $this->client->apiGet($this->branchPrefix . "components/{$componentId}/configs/{$configurationId}");
+        return $this->client->apiGet(
+            $this->branchPrefix . "components/{$componentId}/configs/{$configurationId}",
+            null,
+            $requestOptions,
+        );
     }
 
     /**
