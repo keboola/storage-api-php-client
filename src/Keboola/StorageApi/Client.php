@@ -80,6 +80,9 @@ class Client
     public const AUTH_TYPE_STORAGE_TOKEN = 'storage-token';
     public const AUTH_TYPE_BEARER = 'bearer';
 
+    // Header the Storage API requires with a bearer (kbc_at_ or kbc_pat_) to name the project
+    public const PROJECT_ID_HEADER = 'X-KBC-ProjectId';
+
     // Errors
     public const ERROR_CANNOT_DOWNLOAD_FILE = 'Cannot download file "%s" (ID %s) from Storage, please verify the contents of the file and that the file has not expired.';
 
@@ -90,6 +93,13 @@ class Client
      * @phpstan-var self::AUTH_TYPE_* Authentication type
      */
     private string $authType = self::AUTH_TYPE_STORAGE_TOKEN;
+
+    /**
+     * Optional project id sent as X-KBC-ProjectId on every request when the auth type is bearer
+     * (the Storage API requires it with a kbc_at_ or kbc_pat_ bearer). Null for OAuth bearers
+     * and for storage tokens, which never send the header.
+     */
+    private ?int $projectId = null;
 
     // current run id sent with all request
     private $runId = null;
@@ -166,7 +176,10 @@ class Client
      *     - handler: custom Guzzle handler, allows mocking responses in tests
      *     - middlewares: extra Guzzle middlewares to push onto the stack
      *     - authType: authentication type (AUTH_TYPE_STORAGE_TOKEN or AUTH_TYPE_BEARER)
-     * @phpstan-param array{token?: string, url?: string, userAgent?: string, backoffMaxTries?: int, retryOnMaintenance?: bool, awsRetries?: int, logger?: \Psr\Log\LoggerInterface, jobPollRetryDelay?: callable, handler?: mixed, middlewares?: list<callable>, authType?: self::AUTH_TYPE_*} $config
+     *     - projectId: optional project id sent as X-KBC-ProjectId on every request when authType is
+     *       AUTH_TYPE_BEARER (session or PAT bearer); ignored for AUTH_TYPE_STORAGE_TOKEN and for a
+     *       bearer without a project id (OAuth tokens)
+     * @phpstan-param array{token?: string, url?: string, userAgent?: string, backoffMaxTries?: int, retryOnMaintenance?: bool, awsRetries?: int, logger?: \Psr\Log\LoggerInterface, jobPollRetryDelay?: callable, handler?: mixed, middlewares?: list<callable>, authType?: self::AUTH_TYPE_*, projectId?: int} $config
      */
     public function __construct(array $config = [])
     {
@@ -194,6 +207,17 @@ class Client
                 ));
             }
             $this->authType = $config['authType'];
+        }
+
+        if (isset($config['projectId'])) {
+            if (!is_int($config['projectId']) && !(is_string($config['projectId']) && ctype_digit($config['projectId']))) {
+                throw new \InvalidArgumentException('projectId must be a positive integer');
+            }
+            $projectId = (int) $config['projectId'];
+            if ($projectId <= 0) {
+                throw new \InvalidArgumentException('projectId must be a positive integer');
+            }
+            $this->projectId = $projectId;
         }
 
         if (isset($config['backoffMaxTries'])) {
@@ -3190,6 +3214,11 @@ class Client
         ];
         if ($this->authType === self::AUTH_TYPE_BEARER) {
             $defaultHeaders['Authorization'] = 'Bearer ' . $this->token;
+            // The Storage API requires the project header with a kbc_at_ or kbc_pat_ bearer;
+            // an OAuth bearer has no project id and behaves as before.
+            if ($this->projectId !== null) {
+                $defaultHeaders[self::PROJECT_ID_HEADER] = (string) $this->projectId;
+            }
         } else {
             $defaultHeaders['X-StorageApi-Token'] = $this->token;
         }
